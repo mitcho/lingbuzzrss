@@ -1,6 +1,6 @@
 // lingbuzzrss.js
 // Michael Yoshitaka Erlewine <mitcho@mitcho.com>
-// Dedicated to the public domain, 2013--2015
+// Dedicated to the public domain, 2013--2017
 // https://github.com/mitcho/lingbuzzrss/
 
 var request = require("request"),
@@ -14,7 +14,7 @@ var request = require("request"),
 const LINGBUZZ = 'http://ling.auf.net/lingbuzz',
 	DOMAIN = 'http://ling.auf.net',
 	HEADERS = {'User-Agent': 'LingBuzz RSS feed; http://github.com/mitcho/lingbuzzrss'},
-	TWEETLENGTH = 140,
+	TWEETLENGTH = 280,
 	URLLENGTH = 35; // the length of a lingbuzz url
 
 // For twitter account:
