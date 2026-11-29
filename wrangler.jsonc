@@ -1,0 +1,23 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "lingbuzzrss",
+	"main": "lingbuzzrss.js",
+	"compatibility_date": "2026-11-29",
+	"compatibility_flags": [
+		"nodejs_compat"
+	],
+	"vars": {
+		"FEED_URL": "https://lingbuzzrss.mitcho.com/lingbuzz.xml"
+	},
+	"kv_namespaces": [
+		{
+			"binding": "LINGBUZZ_CACHE",
+			"id": "67b43699934f4de3aef847f2932a2fcf"
+		}
+	],
+	"triggers": {
+		"crons": [
+			"0 * * * *"
+		]
+	}
+}

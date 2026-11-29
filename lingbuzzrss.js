@@ -1,247 +1,293 @@
-// lingbuzzrss.js
+// LingBuzz RSS Cloudflare Worker
 // Michael Yoshitaka Erlewine <mitcho@mitcho.com>
 // Dedicated to the public domain, 2013--2017
 // https://github.com/mitcho/lingbuzzrss/
 
-var request = require("request"),
-	cheerio = require("cheerio"),
-	fs = require("fs"),
-	RSS = require("rss"),
-	async = require("async"),
-	url = require("url"),
-	http = require("http");
+import { load } from "cheerio";
+import RSS from "rss";
 
-const LINGBUZZ = 'http://ling.auf.net/lingbuzz',
-	DOMAIN = 'http://ling.auf.net',
-	HEADERS = {'User-Agent': 'LingBuzz RSS feed; http://github.com/mitcho/lingbuzzrss'},
-	TWEETLENGTH = 280,
-	URLLENGTH = 35; // the length of a lingbuzz url
-
-// For twitter account:
-var twitter = (2 in process.argv && process.argv[2] == '--twitter');
-
-var now = (new Date()).toString();
-
-// Start building the RSS feed, with the requisite header info
-var feed = new RSS({
-		title: 'LingBuzz',
-		description: 'archive of linguistics articles',
-		feed_url: 'http://feeds.feedburner.com/LingBuzz',
-		site_url: 'http://ling.auf.net/lingbuzz',
-		// image_url: 'http://example.com/icon.png',
-		// docs: 'http://example.com/rss/docs.html',
-		// author: 'LingBuzz',
-		// managingEditor: 'Dylan Greene',
-		webMaster: 'mitcho@mitcho.com (Michael Yoshitaka Erlewine)',
-		// copyright: '2013 Dylan Greene',
-		language: 'en',
-		categories: ['linguistics'],
-		pubDate: now,
-		ttl: '60' // todo: fix?
-	});
-
-// A simple file cache
-function Cache(dir) {
-	this.dir = dir;
-}
-Cache.prototype = {
-	filename: function(key) {
-		// todo: make more robust?
-		return this.dir + '/' + key + '.json';
-	},
-	stat: function(key, cb) {
-		fs.stat(this.filename(key), cb);
-	},
-	exists: function(key, cb) {
-		fs.exists(this.filename(key), cb);
-	},
-	get: function(key, cb) {
-		fs.readFile(this.filename(key), function(err, json) {
-			if (err) {
-				console.error('CACHE MISS: ' + key);
-				cb(err);
-				return;
-			}
-
-			try {
-				data = JSON.parse(json);
-				console.error('CACHE GET: ' + key);
-				cb(null, data);
-			} catch (err) {
-				console.error('JSON ERROR: ' + key);
-				cb(err);
-			}
-		});
-	},
-	set: function(key, data, cb) {
-		console.error('CACHE SET: ' + key);
-		fs.writeFile(this.filename(key), JSON.stringify(data), cb);
-	}
+const LINGBUZZ = "http://ling.auf.net/lingbuzz";
+const DOMAIN = "http://ling.auf.net";
+const HEADERS = {
+	"User-Agent": "LingBuzz RSS feed; http://github.com/mitcho/lingbuzzrss",
 };
-var cache = new Cache('cache');
+const FEED_KEY = "feed:lingbuzz";
+const STYLESHEET_PI = '<?xml-stylesheet type="text/xsl" href="/feed.xsl"?>';
+const FEED_STYLESHEET = `<?xml version="1.0" encoding="UTF-8"?>
+<xsl:stylesheet version="1.0"
+	xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+	<xsl:output method="html" encoding="UTF-8" />
+	<xsl:template match="/rss/channel">
+		<html>
+			<head>
+				<title><xsl:value-of select="title" /></title>
+				<meta name="viewport" content="width=device-width, initial-scale=1" />
+				<style>
+					body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.55 system-ui, sans-serif; color: #222; }
+					h1, h2 { line-height: 1.25; }
+					article { border-top: 1px solid #ddd; padding: 1rem 0; }
+					a { color: #075985; }
+					.meta, .categories { color: #555; font-size: .9rem; }
+				</style>
+			</head>
+			<body>
+				<h1><xsl:value-of select="title" /></h1>
+				<p><xsl:value-of select="description" /></p>
+				<p><a href="https://lingbuzzrss.mitcho.com/lingbuzz.xml">Subscribe to this RSS feed</a></p>
+				<main>
+					<xsl:for-each select="item">
+						<article>
+							<h2><a href="{link}"><xsl:value-of select="title" /></a></h2>
+							<p class="meta"><xsl:value-of select="author" /><xsl:if test="pubDate"> · <xsl:value-of select="pubDate" /></xsl:if></p>
+							<p><xsl:value-of select="description" /></p>
+							<p class="categories"><xsl:for-each select="category"><xsl:if test="position() &gt; 1"> · </xsl:if><xsl:value-of select="." /></xsl:for-each></p>
+						</article>
+					</xsl:for-each>
+				</main>
+			</body>
+		</html>
+	</xsl:template>
+</xsl:stylesheet>`;
+const TWEETLENGTH = 280;
+const URLLENGTH = 35; // the length of a LingBuzz URL
+
+function addStylesheetInstruction(xml) {
+	if (xml.includes("<?xml-stylesheet")) return xml;
+	const declarationEnd = xml.indexOf("?>");
+	if (xml.startsWith("<?xml") && declarationEnd !== -1) {
+		return `${xml.slice(0, declarationEnd + 2)}\n${STYLESHEET_PI}\n${xml.slice(declarationEnd + 2)}`;
+	}
+	return `${STYLESHEET_PI}\n${xml}`;
+}
+
+function prepareFeedXml(xml, feedUrl) {
+	const withStylesheet = addStylesheetInstruction(xml);
+	return withStylesheet.replace(
+		/(<atom:link\b[^>]*\bhref=")[^"]*(")/,
+		(_match, prefix, suffix) => `${prefix}${feedUrl}${suffix}`,
+	);
+}
+
+function landingPage() {
+	return `<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>LingBuzz RSS</title>
+		<style>
+			body { max-width: 640px; margin: 12vh auto; padding: 0 1.25rem; font: 17px/1.6 system-ui, sans-serif; color: #222; }
+			a { color: #075985; }
+		</style>
+	</head>
+	<body>
+		<h1>LingBuzz RSS</h1>
+		<p>This site hosts the LingBuzz RSS feed.</p>
+		<ul>
+			<li><a href="https://lingbuzzrss.mitcho.com/lingbuzz.xml">View or subscribe to the RSS feed</a></li>
+			<li><a href="https://github.com/mitcho/lingbuzzrss">Source code on GitHub</a></li>
+		</ul>
+	</body>
+</html>`;
+}
 
 function getShortAuthors(authors) {
-	if (authors.length == 1)
-		return authors[0];
+	if (authors.length === 1) return authors[0];
 
-	var lastNames = authors.map(function(x) {
-		var split = x.split(', ');
-		return split[0];
-	});
-	if (lastNames.length == 2)
-		return lastNames[0] + ' & ' + lastNames[1];
-	else
-		return lastNames[0] + ' et al';
+	const lastNames = authors.map((author) => author.split(", ")[0]);
+	if (lastNames.length === 2) return `${lastNames[0]} & ${lastNames[1]}`;
+	if (lastNames.length > 2) return `${lastNames[0]} et al`;
+	return "";
 }
 
-// Gets an individual feed item, by scraping a /lingbuzz/###### webpage.
-// Used as an async callback
-// Q: Which reminds me, why is this code all async anyway?
-// A: Originally I thought maybe it would be served on demand, but caching the feed
-//    makes more sense. So that's what happens now.
-function getFeedItem(entryHtml, cb) {
-	var err = null;
+// Retained for the deprecated Twitter variant; the Worker does not publish it.
+function formatTwitterItem(feedItem) {
+	let title = `${feedItem.shortAuthor}: ${feedItem.title}`;
+	if (title.length > TWEETLENGTH - URLLENGTH) {
+		title = `${title.substr(0, TWEETLENGTH - URLLENGTH - 1)}...`;
+	}
+	title = `${title} ${feedItem.url}`;
 
-	// load cheerio, the faux-jQuery, for the entry HTML block from the front page
-	var $ = cheerio.load(entryHtml);
-	var entry = $(entryHtml);
-	function textpart() { return $(this).text().trim(); }
-	var authors = entry.find('td:nth-child(1) > a').map(textpart).get();
-	var status = entry.find('td:nth-child(2)').text().trim(); // 'new' || 'freshly changed'
-	var link = entry.find('td:nth-child(4) > a');
-	var title = link.text();
-	var cacheKey = link.attr('href').replace(/^\/lingbuzz\/(\d+)\/?$/, '$1');
-	var href = url.resolve(DOMAIN, link.attr('href'));
-	var source = url.parse(href, true).query.repo || 'lingbuzz';
+	const categories = feedItem.categories.map((category) =>
+		category.replace(/[^\w_]/g, ""),
+	);
+	while (categories.length) {
+		const category = categories.shift();
+		if (title.length + category.length + 2 < TWEETLENGTH) {
+			title += ` #${category}`;
+		} else {
+			break;
+		}
+	}
+	return title;
+}
 
-	var freshFeedItemStub = {
-		title: title,
-		description: '',
-		url: href,
-		author: ('join' in authors ? authors.join('; ') : ''),
-		shortAuthor: getShortAuthors(authors),
-		source: source,
-		guid: cacheKey,
-		categories: []
+function getListingItem(entryHtml) {
+	const $ = load(entryHtml);
+	const entry = $(entryHtml);
+	const authors = entry
+		.find("td:nth-child(1) > a")
+		.map((_index, element) => $(element).text().trim())
+		.get();
+	const status = entry.find("td:nth-child(2)").text().trim();
+	const link = entry.find("td:nth-child(4) > a").first();
+	const path = link.attr("href");
+	if (!path) return null;
+	const href = new URL(path, DOMAIN);
+	const match = href.pathname.match(/^\/lingbuzz\/(\d+)\/?$/);
+	if (!match) return null;
+
+	const cacheKey = match[1];
+	const source = href.searchParams.get("repo") || "lingbuzz";
+	return {
+		cacheKey,
+		status,
+		item: {
+			title: link.text().trim(),
+			description: "",
+			url: href.href,
+			author: authors.join("; "),
+			shortAuthor: getShortAuthors(authors),
+			source,
+			guid: cacheKey,
+			categories: [],
+		},
 	};
-
-	function parseEntry(err, res, body) {
-		if (err) {
-			cb(503, '');
-			console.error(err);
-		}
-
-		if (res.statusCode != 200) {
-			// proxy the same status code:
-			console.error(res.statusCode, http.STATUS_CODES[res.statusCode]);
-			cb(res.statusCode, '');
-		}
-
-		// load cheerio, the faux-jQuery, for the entry html
-		var $$ = cheerio.load(body);
-
-		// we can read off the title like this:
-		// $$('font b a').text();
-
-		// get keywords:
-		var keywords = $$('table tr:contains(keywords:) td:nth-child(2)').text();
-		freshFeedItemStub.categories = keywords.split(', ');
-
-		// find previous versions:
-		var versions = $$('table tr:contains(previous versions:) td:nth-child(2) a');
-		var currentVersion = versions.length + 1;
-		freshFeedItemStub.guid = cacheKey + 'v' + currentVersion;
-
-		// Turns out LingBuzz doesn't wrap the description in an element, so we
-		// remove everything else and then read the body text. (!!!)
-		// OMG THIS IS A TERRIBLE HACK!
-		$$('body').children().remove();
-		freshFeedItemStub.description = $$('body').text().trim();
-
-		// @todo figure out how to keep date stable across "fresh" updates
-// 		freshFeedItemStub.date = now;
-
-		cache.set(cacheKey, freshFeedItemStub, function(err) {
-			cb(err, freshFeedItemStub);
-		});
-	}
-
-	if (source == 'lingbuzz') {
-		if ( status == 'freshly changed' ) {
-			console.error('FRESHLY CHANGED, SO IGNORE THE CACHE!');
-			console.error('GET ' + href + ' ...');
-			request({url: href, headers: HEADERS}, parseEntry);
-			return;
-		}
-		cache.get(cacheKey, function(err, feedItem) {
-			if (err) {
-				console.error(err);
-				console.error('GET ' + href + ' ...');
-				request({url: href, headers: HEADERS}, parseEntry);
-			} else if ( feedItem.title !== freshFeedItemStub.title ||
-				feedItem.author !== freshFeedItemStub.author ) {
-				console.error('BASIC DATA MISMATCH: ' + cacheKey);
-				console.error('GET ' + href + ' ...');
-				request({url: href, headers: HEADERS}, parseEntry);
-			} else {
-				cb(null, feedItem);
-			}
-		});
-	} else {
-		cb(err, freshFeedItemStub);
-	}
 }
 
-console.error('GET ' + LINGBUZZ + ' ...');
-request({url: LINGBUZZ, headers: HEADERS}, function(err, res, body) {
-	if (err) {
-		console.error(err);
-		return;
+async function fetchFullItem(listingItem) {
+	const response = await fetch(listingItem.item.url, { headers: HEADERS });
+	if (!response.ok) {
+		throw new Error(
+			`LingBuzz entry ${listingItem.cacheKey} returned HTTP ${response.status}`,
+		);
 	}
 
-	if (res.statusCode != 200) {
-		console.error(res.statusCode, http.STATUS_CODES[res.statusCode]);
-		return;
+	const $ = load(await response.text());
+	const item = listingItem.item;
+	const keywords = $("table tr:contains(keywords:) td:nth-child(2)").text();
+	item.categories = keywords.split(", ");
+
+	const versions = $("table tr:contains(previous versions:) td:nth-child(2) a");
+	item.guid = `${listingItem.cacheKey}v${versions.length + 1}`;
+
+	// LingBuzz does not wrap the description in an element, so strip the other
+	// body children before reading its remaining text, as the original script did.
+	$("body").children().remove();
+	item.description = $("body").text().trim();
+	return item;
+}
+
+async function getFeedItem(listingItem, env) {
+	if (listingItem.item.source !== "lingbuzz") return listingItem.item;
+
+	const cacheKey = `entry:${listingItem.cacheKey}`;
+	const cachedJson = await env.LINGBUZZ_CACHE.get(cacheKey);
+	if (cachedJson && listingItem.status !== "freshly changed") {
+		const cachedItem = JSON.parse(cachedJson);
+		if (
+			cachedItem.title === listingItem.item.title &&
+			cachedItem.author === listingItem.item.author
+		) {
+			return cachedItem;
+		}
 	}
 
-	// load cheerio, the faux-jQuery, for the body html
-	var $ = cheerio.load(body);
-	var entries = $('table table').first().find('tr');
+	const item = await fetchFullItem(listingItem);
+	await env.LINGBUZZ_CACHE.put(cacheKey, JSON.stringify(item));
+	return item;
+}
 
-	async.map(entries.toArray(), getFeedItem, function(err, results) {
-		// look at each result; if it's a lingbuzz item, add it to the feed
-		results.forEach(function(feedItem) {
-		
-			// if we're constructing the twitter feed, take over the title field:
-			if (twitter) {
-				feedItem.title = feedItem.shortAuthor + ': ' + feedItem.title;
-				
-				if (feedItem.title.length > TWEETLENGTH - URLLENGTH)
-					feedItem.title = feedItem.title.substr(0,TWEETLENGTH - URLLENGTH - 1) + '...';
-				
-				feedItem.title = feedItem.title + ' ' + feedItem.url;
-				
-				// add hashtags:
-				var twitterCategories = feedItem.categories.map(function (x) {
-					return x.replace(/[^\w_]/g, '');
-				});
-				while (twitterCategories.length) {
-					var consider = twitterCategories.shift();
-					if (feedItem.title.length + consider.length + 2 < TWEETLENGTH)
-						feedItem.title = feedItem.title + ' #' + consider;
-					else
-						break;
-				}
-			}
+async function refreshFeed(env) {
+	const listingResponse = await fetch(LINGBUZZ, { headers: HEADERS });
+	if (!listingResponse.ok) {
+		throw new Error(`LingBuzz listing returned HTTP ${listingResponse.status}`);
+	}
 
-			// debug:
-			console.error(feedItem);
+	const $ = load(await listingResponse.text());
+	const entries = $("table table").first().find("tr").toArray();
+	const listingItems = entries.map((entry) => getListingItem(entry)).filter(Boolean);
+	const feedItems = await Promise.all(
+		listingItems.map((item) => getFeedItem(item, env)),
+	);
 
-			if (feedItem.source == 'lingbuzz')
-				feed.item(feedItem);
-		});
-
-		// actually write the feed:
-		console.log(feed.xml());
+	const feed = new RSS({
+		title: "LingBuzz",
+		description: "archive of linguistics articles",
+		feed_url: env.FEED_URL || "https://lingbuzzrss.mitcho.com/lingbuzz.xml",
+		site_url: LINGBUZZ,
+		webMaster: "mitcho@mitcho.com (Michael Yoshitaka Erlewine)",
+		language: "en",
+		categories: ["linguistics"],
+		pubDate: new Date(),
+		ttl: "60",
 	});
-});
+
+	for (const item of feedItems) {
+		if (item.source === "lingbuzz") feed.item(item);
+	}
+
+	// Publish the new snapshot only after the full refresh and XML generation
+	// succeed, leaving the previous snapshot available if an update fails.
+	const feedUrl = env.FEED_URL || "https://lingbuzzrss.mitcho.com/lingbuzz.xml";
+	await env.LINGBUZZ_CACHE.put(FEED_KEY, prepareFeedXml(feed.xml(), feedUrl));
+}
+
+export default {
+	async fetch(request, env) {
+		const url = new URL(request.url);
+		const headOnly = request.method === "HEAD";
+		const respond = (body, init) =>
+			new Response(headOnly ? null : body, init);
+
+		if (request.method !== "GET" && !headOnly) {
+			return respond("Not found", { status: 404 });
+		}
+
+		if (url.pathname === "/") {
+			return respond(landingPage(), {
+				headers: {
+					"Content-Type": "text/html; charset=utf-8",
+					"Cache-Control": "public, max-age=3600",
+				},
+			});
+		}
+
+		if (url.pathname === "/feed.xsl") {
+			return respond(FEED_STYLESHEET, {
+				headers: {
+					"Content-Type": "text/xsl; charset=utf-8",
+					"Cache-Control": "public, max-age=3600",
+				},
+			});
+		}
+
+		if (url.pathname !== "/lingbuzz.xml") {
+			return respond("Not found", { status: 404 });
+		}
+
+		const xml = await env.LINGBUZZ_CACHE.get(FEED_KEY);
+		if (xml === null) {
+			return respond("The feed has not been generated yet.", {
+				status: 503,
+				headers: { "Retry-After": "3600", "Content-Type": "text/plain; charset=utf-8" },
+			});
+		}
+
+		const feedUrl = env.FEED_URL || "https://lingbuzzrss.mitcho.com/lingbuzz.xml";
+		return respond(prepareFeedXml(xml, feedUrl), {
+			headers: {
+				"Content-Type": "application/rss+xml; charset=utf-8",
+				"Cache-Control": "public, max-age=300",
+			},
+		});
+	},
+
+	async scheduled(_controller, env, context) {
+		context.waitUntil(refreshFeed(env));
+	},
+};
+
+// Exported for maintainers who may need the retired Twitter title formatting;
+// the Worker does not expose a Twitter feed endpoint.
+export { formatTwitterItem };
