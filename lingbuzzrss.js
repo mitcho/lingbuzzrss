@@ -1,6 +1,6 @@
 // LingBuzz RSS Cloudflare Worker
 // Michael Yoshitaka Erlewine <mitcho@mitcho.com>
-// Dedicated to the public domain, 2013--2017
+// Written by OpenAI Codex 2026, based on my public domain code from 2013--2017
 // https://github.com/mitcho/lingbuzzrss/
 
 import { load } from "cheerio";
@@ -33,7 +33,7 @@ const FEED_STYLESHEET = `<?xml version="1.0" encoding="UTF-8"?>
 			<body>
 				<h1><xsl:value-of select="title" /></h1>
 				<p><xsl:value-of select="description" /></p>
-				<p><a href="https://lingbuzzrss.mitcho.com/lingbuzz.xml">Subscribe to this RSS feed</a></p>
+				<p><a href="https://feeds.feedburner.com/lingbuzz">Subscribe to this RSS feed</a></p>
 				<main>
 					<xsl:for-each select="item">
 						<article>
@@ -84,7 +84,7 @@ function landingPage() {
 		<h1>LingBuzz RSS</h1>
 		<p>This site hosts the LingBuzz RSS feed.</p>
 		<ul>
-			<li><a href="https://lingbuzzrss.mitcho.com/lingbuzz.xml">View or subscribe to the RSS feed</a></li>
+			<li><a href="https://feeds.feedburner.com/lingbuzz">View or subscribe to the RSS feed</a></li>
 			<li><a href="https://github.com/mitcho/lingbuzzrss">Source code on GitHub</a></li>
 		</ul>
 	</body>
