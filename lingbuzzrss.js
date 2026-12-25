@@ -6,8 +6,8 @@
 import { load } from "cheerio";
 import RSS from "rss";
 
-const LINGBUZZ = "http://ling.auf.net/lingbuzz";
-const DOMAIN = "http://ling.auf.net";
+const LINGBUZZ = "https://ling.auf.net/lingbuzz";
+const DOMAIN = "https://ling.auf.net";
 const HEADERS = {
 	"User-Agent": "LingBuzz RSS feed; http://github.com/mitcho/lingbuzzrss",
 };
@@ -126,7 +126,7 @@ function getListingItem(entryHtml) {
 	const $ = load(entryHtml);
 	const entry = $(entryHtml);
 	const authors = entry
-		.find("td:nth-child(1) > a")
+		.find("td:nth-child(1) a")
 		.map((_index, element) => $(element).text().trim())
 		.get();
 	const status = entry.find("td:nth-child(2)").text().trim();
@@ -165,16 +165,13 @@ async function fetchFullItem(listingItem) {
 
 	const $ = load(await response.text());
 	const item = listingItem.item;
-	const keywords = $("table tr:contains(keywords:) td:nth-child(2)").text();
+	const keywords = $("table tr:contains(Keywords:) td:nth-child(2)").text().trim();
 	item.categories = keywords.split(", ");
 
-	const versions = $("table tr:contains(previous versions:) td:nth-child(2) a");
+	const versions = $("table tr:contains(Previous versions:) td:nth-child(2) a");
 	item.guid = `${listingItem.cacheKey}v${versions.length + 1}`;
 
-	// LingBuzz does not wrap the description in an element, so strip the other
-	// body children before reading its remaining text, as the original script did.
-	$("body").children().remove();
-	item.description = $("body").text().trim();
+	item.description = $("div.abstract").text().trim();
 	return item;
 }
 
@@ -185,7 +182,9 @@ async function getFeedItem(listingItem, env) {
 	const cachedJson = await env.LINGBUZZ_CACHE.get(cacheKey);
 	if (cachedJson && listingItem.status !== "freshly changed") {
 		const cachedItem = JSON.parse(cachedJson);
+		// An empty description may come from a failed parse, so fetch it again.
 		if (
+			cachedItem.description &&
 			cachedItem.title === listingItem.item.title &&
 			cachedItem.author === listingItem.item.author
 		) {
@@ -205,8 +204,12 @@ async function refreshFeed(env) {
 	}
 
 	const $ = load(await listingResponse.text());
-	const entries = $("table table").first().find("tr").toArray();
+	const entries = $("table.articles").first().find("tr").toArray();
 	const listingItems = entries.map((entry) => getListingItem(entry)).filter(Boolean);
+	// Fail the refresh rather than replacing the last good feed with an empty one.
+	if (listingItems.length === 0) {
+		throw new Error("No articles found in the LingBuzz listing");
+	}
 	const feedItems = await Promise.all(
 		listingItems.map((item) => getFeedItem(item, env)),
 	);
